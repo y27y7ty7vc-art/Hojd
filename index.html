@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#123c59">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Höjd över havet">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <title>Höjd över havet</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#edf4f8;--card:#fff;--ink:#163247;--muted:#607789;--accent:#17658a;--line:#d5e1e8}
+    @media(prefers-color-scheme:dark){:root{--bg:#101d27;--card:#192b38;--ink:#edf6fb;--muted:#a9bfce;--accent:#75c8ed;--line:#344b5a}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    main{max-width:760px;margin:auto;padding:calc(22px + env(safe-area-inset-top)) 18px calc(30px + env(safe-area-inset-bottom))}
+    header{text-align:center;padding:18px 8px 22px}header .mountain{font-size:48px}h1{font-size:clamp(27px,6vw,38px);margin:4px 0}header p{margin:5px 0;color:var(--muted)}
+    .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin:12px 0;box-shadow:0 5px 18px #17394a0c}
+    label{display:block;font-weight:650;margin-bottom:8px}textarea,input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:13px;width:100%}
+    textarea{min-height:88px;resize:vertical}button{font:inherit;font-weight:650;border:0;border-radius:11px;padding:12px 16px;cursor:pointer}
+    .primary{background:var(--accent);color:white;width:100%;margin-top:11px}.secondary{background:var(--bg);color:var(--ink);border:1px solid var(--line)}
+    button:disabled{opacity:.55;cursor:wait}.hint,.muted{color:var(--muted);font-size:13px}.status{min-height:24px;margin:10px 2px;color:var(--muted)}
+    .result{display:flex;justify-content:space-between;align-items:center;gap:12px}.result h3{margin:0 0 3px;font-size:17px}.height{font-size:clamp(25px,6vw,34px);font-weight:750;color:var(--accent);white-space:nowrap}.detail{font-size:12px;color:var(--muted)}
+    .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.actions button{font-size:13px;padding:8px 11px}
+    .empty{color:var(--muted);text-align:center;padding:15px}.section-title{font-size:18px;margin:0 0 10px}
+    footer{text-align:center;color:var(--muted);font-size:12px;padding:12px}
+    .install{display:none}.install.visible{display:block}
+    @media(min-width:600px){main{padding-top:32px}.card{padding:22px}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="mountain" aria-hidden="true">🏔️</div>
+    <h1>Höjd över havet</h1>
+    <p>Ta reda på hur högt en ort ligger – i meter över havet.</p>
+  </header>
+
+  <section class="card">
+    <label for="places">Skriv en eller flera orter</label>
+    <textarea id="places" placeholder="Till exempel:&#10;Åre, Sverige&#10;Kiruna, Sverige&#10;Oslo, Norge"></textarea>
+    <div class="hint">Skriv en ort per rad. Lägg gärna till land för att få rätt träff.</div>
+    <button class="primary" id="search">Sök höjd</button>
+    <div class="status" id="status" role="status" aria-live="polite">Redo att söka.</div>
+  </section>
+
+  <section id="results" aria-live="polite">
+    <h2 class="section-title">Sökresultat</h2>
+    <div class="empty">Dina sökresultat visas här.</div>
+  </section>
+
+  <section class="card">
+    <h2 class="section-title">Favoriter</h2>
+    <div id="favorites"><div class="empty">Du har inga sparade favoriter ännu.</div></div>
+  </section>
+
+  <section class="card install" id="installBox">
+    <h2 class="section-title">Installera appen</h2>
+    <p class="hint">Du kan installera webbappen från webbläsarens meny. På iPad: öppna i Safari, tryck på Dela och välj Lägg till på hemskärmen.</p>
+    <button class="secondary" id="installButton">Installera</button>
+  </section>
+
+  <footer>Höjddata hämtas från Open-Meteo. Ortsnamn söks med Open-Meteos geokodningstjänst. Höjden gäller den valda koordinaten och kan skilja sig från ortens högsta eller lägsta punkt.</footer>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const input = $('places'), status = $('status'), results = $('results');
+  const searchButton = $('search');
+  let deferredPrompt = null;
+  const readFavorites = () => { try { return JSON.parse(localStorage.getItem('elevation-favorites') || '[]'); } catch { return []; } };
+  const saveFavorites = items => localStorage.setItem('elevation-favorites', JSON.stringify(items));
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const label = p => [p.name,p.admin1,p.country].filter(Boolean).join(', ');
+
+  async function getJSON(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch(url, {signal: controller.signal, headers: {'Accept':'application/json'}});
+      if (!response.ok) throw new Error(`Tjänsten svarade med HTTP ${response.status}.`);
+      return await response.json();
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('Anslutningen tog för lång tid. Kontrollera internet och försök igen.');
+      if (e instanceof TypeError) throw new Error('Kunde inte nå tjänsten. Kontrollera internetanslutningen eller försök senare.');
+      throw e;
+    } finally { clearTimeout(timeout); }
+  }
+
+  async function findPlace(query) {
+    const url = 'https://geocoding-api.open-meteo.com/v1/search?' + new URLSearchParams({name:query,count:'5',language:'sv',format:'json'});
+    const data = await getJSON(url);
+    if (!data.results?.length) throw new Error('Hittade inte "' + query + '". Prova ort och land.');
+    // Prefer exact name match; otherwise use the first relevance-ranked result.
+    const exact = data.results.find(p => p.name.toLocaleLowerCase('sv') === query.toLocaleLowerCase('sv'));
+    return exact || data.results[0];
+  }
+
+  async function elevationFor(p) {
+    const url = 'https://api.open-meteo.com/v1/elevation?' + new URLSearchParams({latitude:String(p.latitude),longitude:String(p.longitude)});
+    const data = await getJSON(url);
+    const value = data.elevation?.[0];
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Höjddata saknas för den valda platsen.');
+    return Math.round(value);
+  }
+
+  function resultCard(query, p, elevation) {
+    const card = document.createElement('article');
+    card.className = 'card result';
+    const name = label(p);
+    card.innerHTML = `<div><h3>${esc(query)}</h3><div class="detail">${esc(name)}</div><div class="detail">${Number(p.latitude).toFixed(4)}, ${Number(p.longitude).toFixed(4)}</div><div class="actions"><button class="secondary save">☆ Spara favorit</button></div></div><div class="height">${elevation} <span style="font-size:13px;font-weight:500">m ö.h.</span></div>`;
+    card.querySelector('.save').addEventListener('click', () => {
+      const favorites = readFavorites();
+      const key = `${p.latitude},${p.longitude}`;
+      if (!favorites.some(x => `${x.latitude},${x.longitude}` === key)) {
+        favorites.push({query,p,elevation}); saveFavorites(favorites); renderFavorites();
+        card.querySelector('.save').textContent = '✓ Sparad';
+      } else card.querySelector('.save').textContent = 'Redan sparad';
+    });
+    results.appendChild(card);
+  }
+
+  function renderFavorites() {
+    const host = $('favorites'), items = readFavorites();
+    host.replaceChildren();
+    if (!items.length) { host.innerHTML = '<div class="empty">Du har inga sparade favoriter ännu.</div>'; return; }
+    items.forEach((item, index) => {
+      const row = document.createElement('div'); row.className = 'card result'; row.style.margin = '8px 0';
+      row.innerHTML = `<div><h3>${esc(item.query)}</h3><div class="detail">${esc(label(item.p))}</div><div class="actions"><button class="secondary remove">Ta bort</button></div></div><div class="height">${item.elevation} <span style="font-size:13px;font-weight:500">m ö.h.</span></div>`;
+      row.querySelector('.remove').addEventListener('click', () => { const next=readFavorites(); next.splice(index,1); saveFavorites(next); renderFavorites(); });
+      host.appendChild(row);
+    });
+  }
+
+  async function runSearch() {
+    const queries = input.value.split(/\n|;/).map(s=>s.trim()).filter(Boolean);
+    if (!queries.length) { status.textContent = 'Skriv minst en ort först.'; return; }
+    if (queries.length > 8) { status.textContent = 'Sök högst åtta orter åt gången.'; return; }
+    searchButton.disabled = true;
+    results.innerHTML = '<h2 class="section-title">Sökresultat</h2>';
+    let success=0;
+    for (let i=0;i<queries.length;i++) {
+      const query=queries[i];
+      status.textContent = `Söker ${i+1} av ${queries.length}: ${query} …`;
+      try {
+        const p=await findPlace(query);
+        const elevation=await elevationFor(p);
+        resultCard(query,p,elevation); success++;
+      } catch(e) {
+        const error=document.createElement('div'); error.className='card'; error.textContent=`${query}: ${e.message}`; results.appendChild(error);
+      }
+    }
+    status.textContent = `Klart: ${success} av ${queries.length} orter hittades.`;
+    if (!success) { const empty=document.createElement('div'); empty.className='empty'; empty.textContent='Inga höjder kunde hämtas. Försök igen senare.'; results.appendChild(empty); }
+    searchButton.disabled=false;
+  }
+
+  searchButton.addEventListener('click',runSearch);
+  input.addEventListener('keydown', e => { if ((e.metaKey||e.ctrlKey) && e.key==='Enter') runSearch(); });
+  renderFavorites();
+
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); deferredPrompt=e; $('installBox').classList.add('visible');
+  });
+  $('installButton').addEventListener('click', async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt=null;
+  });
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  }
+})();
+</script>
+</body>
+</html>
